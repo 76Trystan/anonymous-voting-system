@@ -62,16 +62,27 @@ const sessions = new Map();
 
 const generateUserId = () => crypto.randomBytes(16).toString("hex");
 const generateAdminToken = () => crypto.randomBytes(32).toString("hex");
+// No 0/O or 1/I so keys can be read aloud and typed without confusion
+const KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const KEY_LENGTH = 8;
+
 const generateSessionKey = () => {
 	let key;
 	do {
-		key = (crypto.randomInt(900000) + 100000).toString();
+		key = Array.from(
+			{ length: KEY_LENGTH },
+			() => KEY_ALPHABET[crypto.randomInt(KEY_ALPHABET.length)],
+		).join("");
 	} while (sessions.has(key));
 	return key;
 };
 
-const isValidSessionKey = (key) =>
-	typeof key === "string" && /^\d{6}$/.test(key);
+// Accepts "abcd-efgh", "ABCD EFGH" etc.; returns the canonical key or null
+const parseSessionKey = (key) => {
+	if (typeof key !== "string") return null;
+	const canonical = key.toUpperCase().replace(/[\s-]/g, "");
+	return /^[A-HJ-NP-Z2-9]{8}$/.test(canonical) ? canonical : null;
+};
 
 const safeEqual = (a, b) => {
 	if (typeof a !== "string" || typeof b !== "string") return false;
@@ -80,8 +91,9 @@ const safeEqual = (a, b) => {
 	return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 };
 
-const getSession = (key) => {
-	if (!isValidSessionKey(key)) return null;
+const getSession = (rawKey) => {
+	const key = parseSessionKey(rawKey);
+	if (!key) return null;
 	const session = sessions.get(key);
 	if (session) session.lastActivity = Date.now();
 	return session || null;
@@ -117,7 +129,7 @@ const viewFor = (session, { isAdmin = false, userId = null } = {}) => {
 
 const requireAdmin = (req, res, next) => {
 	const { key, adminToken } = req.body || {};
-	if (!isValidSessionKey(key))
+	if (!parseSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
 	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
@@ -152,7 +164,7 @@ app.post("/create-session", createSessionLimiter, (_req, res) => {
 
 app.post("/join-session", failedLookupLimiter, (req, res) => {
 	const { key } = req.body || {};
-	if (!isValidSessionKey(key))
+	if (!parseSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
 	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
@@ -189,7 +201,7 @@ app.post("/create-poll", requireAdmin, (req, res) => {
 	if (!Array.isArray(options) || options.length < 2 || options.length > 20) {
 		return res
 			.status(400)
-			.json({ error: "Options must be an array of 2–20 items" });
+			.json({ error: "Options must be an array of 2 to 20 items" });
 	}
 	if (
 		options.some(
@@ -239,7 +251,7 @@ app.post("/create-poll", requireAdmin, (req, res) => {
 app.post("/vote", (req, res) => {
 	const { key, userId, selectedOptions } = req.body || {};
 
-	if (!isValidSessionKey(key))
+	if (!parseSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
 	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });

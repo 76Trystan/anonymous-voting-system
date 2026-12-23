@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { IconCheck } from "../components/Icons";
+import { formatKey } from "../sessionKey";
 
 const VoterView = ({ sessionKey, session, busy, onVote, onLeave }) => {
   const [selectedOptions, setSelectedOptions] = useState([]);
@@ -41,7 +42,7 @@ const VoterView = ({ sessionKey, session, busy, onVote, onLeave }) => {
         <div className="flex items-center justify-between">
           <div>
             <p className="section-title">Your session</p>
-            <p className="page-title" style={{ letterSpacing: "0.12em" }}>{sessionKey}</p>
+            <p className="page-title" style={{ letterSpacing: "0.12em" }}>{formatKey(sessionKey)}</p>
           </div>
           <div className="flex items-center gap-2">
             <span className="badge badge-indigo"><span className="badge-dot" />Anonymous</span>

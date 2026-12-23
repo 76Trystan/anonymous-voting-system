@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { IconLock, IconPlus, IconTrash, IconUsers } from "../components/Icons";
 import { downloadResultsCsv } from "../csv";
+import { formatKey } from "../sessionKey";
 
 const EMPTY_SESSION = { userCount: 0, votedCount: 0, currentPoll: null, locked: false, pollHistory: [] };
 
@@ -53,7 +54,7 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
           <div className="session-key-block">
             <div>
               <div className="session-key-label">Share this key</div>
-              <div className="session-key-value">{sessionKey}</div>
+              <div className="session-key-value">{formatKey(sessionKey)}</div>
               <div className="session-key-hint">Participants enter this to join</div>
             </div>
           </div>

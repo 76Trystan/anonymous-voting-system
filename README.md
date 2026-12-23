@@ -6,7 +6,7 @@ A lightweight, private polling system that allows users to participate in anonym
 
 ## Purpose
 
-Built for organisations that need a simple, trustworthy way to run anonymous votes — the kind of scenario where existing tools either do too much, cost too much, or simply aren't designed for it. Most popular polling platforms are built around audience engagement or quizzes, not genuine anonymous balloting. This app fills that gap: no accounts, no persistent data, just a clean and fair vote.
+Built for organisations that need a simple, trustworthy way to run anonymous votes. It's the kind of situation where existing tools either do too much, cost too much, or simply aren't designed for it. Most popular polling platforms are built around audience engagement or quizzes, not genuine anonymous balloting. This app fills that gap: no accounts, no persistent data, just a clean and fair vote.
 
 Originally built for a university club AGM.
 
@@ -14,10 +14,10 @@ Originally built for a university club AGM.
 
 ## Features
 
-- Create a voting session and share a 6-digit key with participants
+- Create a voting session and share an 8-character key (e.g. `K7QM-2XPA`) with participants
 - Admin can lock a session to prevent new users from joining mid-vote
 - Create polls with multiple options and a configurable maximum number of votes per user
-- Voters join and cast ballots anonymously — no account required
+- Voters join and cast ballots anonymously, with no account needed
 - Live vote counts visible only to the admin as results come in (voters can't see tallies while voting)
 - Votes are never linked to a voter: the server only records that a user has voted, not what they chose
 - Close polls and move to the next one without ending the session
@@ -32,7 +32,7 @@ Originally built for a university club AGM.
 
 <https://secure-voting-system-1.onrender.com/>
 
-> Render.com hibernates the site when inactive — it may take up to a minute to wake on first visit.
+> Render.com hibernates the site when it's inactive, so it can take up to a minute to wake on first visit.
 
 ---
 
@@ -44,7 +44,7 @@ Originally built for a university club AGM.
 | Backend | Node.js, Express 5 |
 | Styling | Custom CSS, Inter (Google Fonts) |
 | Communication | REST API (polled every 1 s) |
-| Persistence | None — all data is held in memory |
+| Persistence | None. All data is held in memory |
 | Middleware | CORS, express-rate-limit |
 
 ---
@@ -97,7 +97,7 @@ Both services are hosted on **Render.com** (free tier):
 | Frontend | <https://secure-voting-system-1.onrender.com/> |
 | Backend | <https://secure-voting-system-ybp8.onrender.com/> |
 
-There is no CI/CD pipeline — deployments are triggered manually via the Render dashboard.
+GitHub Actions runs the backend and dashboard tests on every push and pull request. Deployments are still triggered manually from the Render dashboard.
 
 ---
 
@@ -109,6 +109,6 @@ There is no CI/CD pipeline — deployments are triggered manually via the Render
 - **One person can join more than once.** Anyone with the key can join from several tabs or devices before the session is locked. Compare the participant count to the room headcount before locking.
 - **No end-to-end encryption.** Traffic between the browser and the backend is over HTTPS on Render, but vote data is stored in plaintext in memory and is not encrypted at rest.
 - **Single-server, single-process.** There is no horizontal scaling, no database, and no message queue. Sessions are capped at 500 per server and 1,000 participants each.
-- **Polling-based updates.** The frontend refreshes state by hitting the backend every second. This is simple but inefficient — it does not scale to many simultaneous sessions and adds unnecessary load when nothing has changed (no WebSocket or SSE).
-- **Session keys are short.** 6-digit numeric keys mean only 1,000,000 possible values. Failed lookups are rate limited per IP, which makes guessing slow but not impossible for a determined attacker.
+- **Polling-based updates.** The frontend refreshes state by hitting the backend every second. This is simple but inefficient. It doesn't scale to many simultaneous sessions and adds unnecessary load when nothing has changed (no WebSocket or SSE).
+- **Session keys are guessable in principle.** Keys are 8 characters from a 32-character alphabet (about 1.1 trillion combinations) and failed lookups are rate limited per IP, so guessing an active key is impractical, but anyone who is told the key can join.
 - **Free-tier hibernation.** The Render free tier spins down the backend after inactivity, causing a cold-start delay of up to a minute for the first visitor.

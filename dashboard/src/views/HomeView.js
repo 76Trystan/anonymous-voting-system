@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { IconVote } from "../components/Icons";
+import { KEY_LENGTH, cleanKey, formatKey } from "../sessionKey";
 
 const HomeView = ({ busy, onCreateSession, onJoinSession }) => {
   const [inputKey, setInputKey] = useState("");
 
   const handleJoin = async (e) => {
     e.preventDefault();
-    if (inputKey.length !== 6) return;
+    if (inputKey.length !== KEY_LENGTH) return;
     if (await onJoinSession(inputKey)) setInputKey("");
   };
 
@@ -33,16 +34,17 @@ const HomeView = ({ busy, onCreateSession, onJoinSession }) => {
             id="session-key-input"
             className="input input-key"
             autoComplete="off"
-            inputMode="numeric"
-            maxLength={6}
-            onChange={(e) => setInputKey(e.target.value.replace(/\D/g, "").slice(0, 6))}
-            placeholder="123456"
-            value={inputKey}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            onChange={(e) => setInputKey(cleanKey(e.target.value))}
+            placeholder="ABCD-EFGH"
+            spellCheck={false}
+            value={formatKey(inputKey)}
           />
         </div>
         <button
           className="btn btn-ghost btn-full"
-          disabled={busy || inputKey.length !== 6}
+          disabled={busy || inputKey.length !== KEY_LENGTH}
           type="submit"
         >
           Join session

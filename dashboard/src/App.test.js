@@ -19,16 +19,19 @@ test("renders the home screen", () => {
   expect(screen.getByRole("button", { name: /join session/i })).toBeDisabled();
 });
 
-test("session key input only accepts 6 digits", () => {
+test("session key input normalises to ABCD-EFGH", () => {
   render(<App />);
   const input = screen.getByLabelText(/session key/i);
-  userEvent.type(input, "12ab34567");
-  expect(input).toHaveValue("123456");
+  userEvent.type(input, "ab0c d-2ef9hk");
+  expect(input).toHaveValue("ABCD-2EF9");
+  userEvent.clear(input);
+  userEvent.paste(input, " wxyz-2345 ");
+  expect(input).toHaveValue("WXYZ-2345");
   expect(screen.getByRole("button", { name: /join session/i })).toBeEnabled();
 });
 
 test("admin can create a session and sees the key", async () => {
-  const view = { key: "123456", locked: false, userCount: 0, votedCount: 0, currentPoll: null, pollHistory: [] };
+  const view = { key: "ABCD2345", locked: false, userCount: 0, votedCount: 0, currentPoll: null, pollHistory: [] };
   global.fetch.mockImplementation((url) =>
     url.endsWith("/create-session") ? jsonResponse({ ...view, adminToken: "tok" }) : jsonResponse(view),
   );
@@ -36,19 +39,19 @@ test("admin can create a session and sees the key", async () => {
   render(<App />);
   userEvent.click(screen.getByRole("button", { name: /create a new session/i }));
 
-  expect(await screen.findByText("123456")).toBeInTheDocument();
+  expect(await screen.findByText("ABCD-2345")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /lock session/i })).toBeInTheDocument();
   await waitFor(() =>
     expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/session/123456"),
+      expect.stringContaining("/session/ABCD2345"),
       expect.objectContaining({ headers: { "X-Admin-Token": "tok" } }),
     ),
   );
 });
 
 test("voter can select an option and submit a vote", async () => {
-  sessionStorage.setItem("voting-session", JSON.stringify({ view: "user", key: "123456", userId: "u1" }));
-  const view = { key: "123456", locked: true, userCount: 1, votedCount: 0, currentPoll: poll, hasVoted: false };
+  sessionStorage.setItem("voting-session", JSON.stringify({ view: "user", key: "ABCD2345", userId: "u1" }));
+  const view = { key: "ABCD2345", locked: true, userCount: 1, votedCount: 0, currentPoll: poll, hasVoted: false };
   global.fetch.mockImplementation((url) =>
     url.endsWith("/vote") ? jsonResponse({ ...view, votedCount: 1, hasVoted: true }) : jsonResponse(view),
   );
@@ -59,11 +62,11 @@ test("voter can select an option and submit a vote", async () => {
 
   expect(await screen.findByText(/vote recorded/i)).toBeInTheDocument();
   const voteCall = global.fetch.mock.calls.find(([url]) => url.endsWith("/vote"));
-  expect(JSON.parse(voteCall[1].body)).toEqual({ key: "123456", userId: "u1", selectedOptions: ["Blue"] });
+  expect(JSON.parse(voteCall[1].body)).toEqual({ key: "ABCD2345", userId: "u1", selectedOptions: ["Blue"] });
 });
 
 test("shows session ended when the session no longer exists", async () => {
-  sessionStorage.setItem("voting-session", JSON.stringify({ view: "user", key: "123456", userId: "u1" }));
+  sessionStorage.setItem("voting-session", JSON.stringify({ view: "user", key: "ABCD2345", userId: "u1" }));
   global.fetch.mockImplementation(() => jsonResponse({ error: "Session not found" }, 404));
 
   render(<App />);

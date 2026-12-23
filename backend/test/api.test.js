@@ -29,6 +29,20 @@ const admin = (path, s, extra = {}) =>
 const startPoll = (s, extra = {}) =>
 	admin("/create-poll", s, { question: "Q?", options: ["A", "B", "C"], maxVotes: 1, ...extra });
 
+test("session keys are 8 unambiguous characters and accept dashed / lowercase input", async () => {
+	const s = await createSession();
+	assert.match(s.key, /^[A-HJ-NP-Z2-9]{8}$/);
+
+	const dashed = `${s.key.slice(0, 4).toLowerCase()}-${s.key.slice(4)}`;
+	const joined = await request("/join-session", { body: { key: dashed } });
+	assert.equal(joined.status, 200);
+	assert.equal(joined.body.session.key, s.key);
+	assert.equal((await request(`/session/${dashed}`)).status, 200);
+
+	assert.equal((await request("/join-session", { body: { key: "123456" } })).status, 400);
+	assert.equal((await request("/join-session", { body: { key: "ABCD0OI1" } })).status, 400);
+});
+
 test("session responses never expose user IDs or the admin token", async () => {
 	const s = await createSession();
 	const { userId } = await join(s.key);
@@ -136,7 +150,7 @@ test("malformed input returns JSON errors", async () => {
 test("failed key lookups are rate limited", async () => {
 	let status;
 	for (let i = 0; i < 310 && status !== 429; i++) {
-		status = (await request("/session/999999")).status;
+		status = (await request("/session/ZZZZZZZZ")).status;
 	}
 	assert.equal(status, 429);
 });
