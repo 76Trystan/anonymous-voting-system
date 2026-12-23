@@ -1,114 +1,183 @@
 const express = require("express");
 const cors = require("cors");
 const crypto = require("crypto");
+const rateLimit = require("express-rate-limit");
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Restrict CORS to known frontend origins only
-const ALLOWED_ORIGINS = [
-	"https://secure-voting-system-1.onrender.com",
-	"http://localhost:3000",
-];
+const ALLOWED_ORIGINS = (
+	process.env.FRONTEND_ORIGINS ||
+	"https://secure-voting-system-1.onrender.com,http://localhost:3000"
+)
+	.split(",")
+	.map((o) => o.trim())
+	.filter(Boolean);
+
+const MAX_SESSIONS = 500;
+const MAX_USERS_PER_SESSION = 1000;
+const SESSION_IDLE_TTL_MS = 12 * 60 * 60 * 1000;
+const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+
+// Render sits behind one proxy hop; needed so rate limits see the real client IP
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+
+app.use((_req, res, next) => {
+	res.set("X-Content-Type-Options", "nosniff");
+	next();
+});
 
 app.use(
 	cors({
 		origin: (origin, callback) => {
-			// Allow same-origin requests (no Origin header) and explicitly listed origins
-			if (!origin || ALLOWED_ORIGINS.includes(origin)) {
-				callback(null, true);
-			} else {
-				callback(new Error("Not allowed by CORS"));
-			}
+			// Requests without an Origin header (curl, same-origin) are allowed
+			callback(null, !origin || ALLOWED_ORIGINS.includes(origin));
 		},
 	}),
 );
 
-// Limit request body to 10 KB to prevent oversized payload attacks
 app.use(express.json({ limit: "10kb" }));
 
-// In-memory sessions (for demo, replace with database for persistence)
-const sessions = {};
+const createSessionLimiter = rateLimit({
+	windowMs: 15 * 60 * 1000,
+	limit: 20,
+	standardHeaders: "draft-7",
+	legacyHeaders: false,
+	message: { error: "Too many sessions created, try again later" },
+});
 
-// Cryptographically secure ID generation
-const generateSessionKey = () =>
-	(crypto.randomInt(900000) + 100000).toString();
+// Only failed lookups count, so normal polling from a shared campus IP is never throttled,
+// but guessing session keys is.
+const failedLookupLimiter = rateLimit({
+	windowMs: 15 * 60 * 1000,
+	limit: 300,
+	skipSuccessfulRequests: true,
+	standardHeaders: "draft-7",
+	legacyHeaders: false,
+	message: { error: "Too many failed attempts, try again later" },
+});
+
+const sessions = new Map();
+
 const generateUserId = () => crypto.randomBytes(16).toString("hex");
 const generateAdminToken = () => crypto.randomBytes(32).toString("hex");
+const generateSessionKey = () => {
+	let key;
+	do {
+		key = (crypto.randomInt(900000) + 100000).toString();
+	} while (sessions.has(key));
+	return key;
+};
 
-// Reject keys that could cause prototype pollution or are malformed
 const isValidSessionKey = (key) =>
 	typeof key === "string" && /^\d{6}$/.test(key);
 
-// Strip the adminToken and individual vote records before sending session to clients
-const sanitizeSession = (session) => {
-	const { adminToken, users, ...rest } = session;
-	const safeUsers = Object.fromEntries(
-		Object.entries(users).map(([uid, user]) => [
-			uid,
-			{ id: user.id, voted: user.voted },
-		]),
-	);
-	return { ...rest, users: safeUsers };
+const safeEqual = (a, b) => {
+	if (typeof a !== "string" || typeof b !== "string") return false;
+	const bufA = Buffer.from(a);
+	const bufB = Buffer.from(b);
+	return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 };
 
-// Middleware: verify the caller holds the admin token for the session
+const getSession = (key) => {
+	if (!isValidSessionKey(key)) return null;
+	const session = sessions.get(key);
+	if (session) session.lastActivity = Date.now();
+	return session || null;
+};
+
+// Voters only see what they need to vote; tallies and history are admin-only,
+// and user IDs are never sent to anyone (they are the voting credential).
+const viewFor = (session, { isAdmin = false, userId = null } = {}) => {
+	const poll = session.currentPoll;
+	const view = {
+		key: session.key,
+		locked: session.locked,
+		userCount: Object.keys(session.users).length,
+		votedCount: poll ? poll.voterCount : 0,
+		currentPoll: poll
+			? {
+					id: poll.id,
+					question: poll.question,
+					options: poll.options,
+					maxVotes: poll.maxVotes,
+				}
+			: null,
+	};
+	if (isAdmin) {
+		if (poll) view.currentPoll.votes = poll.votes;
+		view.pollHistory = session.pollHistory;
+	}
+	if (userId && session.users[userId]) {
+		view.hasVoted = session.users[userId].voted;
+	}
+	return view;
+};
+
 const requireAdmin = (req, res, next) => {
-	const { key, adminToken } = req.body;
+	const { key, adminToken } = req.body || {};
 	if (!isValidSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
-	const session = sessions[key];
+	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
-	if (
-		!adminToken ||
-		typeof adminToken !== "string" ||
-		adminToken !== session.adminToken
-	) {
+	if (!safeEqual(adminToken, session.adminToken))
 		return res.status(403).json({ error: "Unauthorized" });
-	}
-	req.session = session;
+	req.votingSession = session;
 	next();
 };
 
-// Create a new session
-app.post("/create-session", (_req, res) => {
+app.post("/create-session", createSessionLimiter, (_req, res) => {
+	if (sessions.size >= MAX_SESSIONS)
+		return res
+			.status(503)
+			.json({ error: "Server is at capacity, try again later" });
+
 	const key = generateSessionKey();
 	const adminToken = generateAdminToken();
-	sessions[key] = {
+	const session = {
 		key,
 		locked: false,
-		users: {},
+		users: Object.create(null),
 		currentPoll: null,
 		pollHistory: [],
+		nextPollId: 1,
 		adminToken,
+		lastActivity: Date.now(),
 	};
-	// Return adminToken once — the admin must store it for subsequent requests
-	res.json({ ...sanitizeSession(sessions[key]), adminToken });
+	sessions.set(key, session);
+	// The admin token is only ever returned here
+	res.json({ ...viewFor(session, { isAdmin: true }), adminToken });
 });
 
-// Join a session
-app.post("/join-session", (req, res) => {
-	const { key } = req.body;
+app.post("/join-session", failedLookupLimiter, (req, res) => {
+	const { key } = req.body || {};
 	if (!isValidSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
-	const session = sessions[key];
+	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
 	if (session.locked) return res.status(403).json({ error: "Session locked" });
+	if (Object.keys(session.users).length >= MAX_USERS_PER_SESSION)
+		return res.status(403).json({ error: "Session is full" });
 
 	const userId = generateUserId();
-	session.users[userId] = { id: userId, voted: false, votes: [] };
-	// Never expose adminToken or other users' vote choices to joiners
-	res.json({ session: sanitizeSession(session), userId });
+	session.users[userId] = { voted: false };
+	res.json({ session: viewFor(session, { userId }), userId });
 });
 
-// Lock session — admin only
 app.post("/lock-session", requireAdmin, (req, res) => {
-	req.session.locked = true;
-	res.json(sanitizeSession(req.session));
+	req.votingSession.locked = true;
+	res.json(viewFor(req.votingSession, { isAdmin: true }));
 });
 
-// Create a poll — admin only
 app.post("/create-poll", requireAdmin, (req, res) => {
+	const session = req.votingSession;
 	const { question, options, maxVotes } = req.body;
+
+	if (session.currentPoll)
+		return res
+			.status(400)
+			.json({ error: "Close the current poll before starting a new one" });
 
 	if (
 		typeof question !== "string" ||
@@ -124,8 +193,7 @@ app.post("/create-poll", requireAdmin, (req, res) => {
 	}
 	if (
 		options.some(
-			(opt) =>
-				typeof opt !== "string" || !opt.trim() || opt.length > 100,
+			(opt) => typeof opt !== "string" || !opt.trim() || opt.length > 100,
 		)
 	) {
 		return res
@@ -133,66 +201,67 @@ app.post("/create-poll", requireAdmin, (req, res) => {
 			.json({ error: "Each option must be a non-empty string (max 100 chars)" });
 	}
 
+	const trimmedOptions = options.map((opt) => opt.trim());
+	const normalised = new Set(trimmedOptions.map((opt) => opt.toLowerCase()));
+	if (normalised.size !== trimmedOptions.length) {
+		return res.status(400).json({ error: "Options must be unique" });
+	}
+
 	const maxVotesNum = Number(maxVotes);
 	if (
 		!Number.isInteger(maxVotesNum) ||
 		maxVotesNum < 1 ||
-		maxVotesNum > options.length
+		maxVotesNum > trimmedOptions.length
 	) {
 		return res.status(400).json({ error: "Invalid maxVotes value" });
 	}
 
-	const validOptions = options.map((opt) => opt.trim());
-	const newPoll = {
-		question: question.trim(),
-		options: validOptions,
-		maxVotes: maxVotesNum,
-		votes: {},
-		active: true,
-	};
-
-	Object.keys(req.session.users).forEach((uid) => {
-		req.session.users[uid].voted = false;
-		req.session.users[uid].votes = [];
+	// Null-prototype so option names like "__proto__" or "constructor" count correctly
+	const votes = Object.create(null);
+	trimmedOptions.forEach((opt) => {
+		votes[opt] = 0;
 	});
-	req.session.currentPoll = newPoll;
-	res.json(sanitizeSession(req.session));
+
+	Object.values(session.users).forEach((user) => {
+		user.voted = false;
+	});
+	session.currentPoll = {
+		id: session.nextPollId++,
+		question: question.trim(),
+		options: trimmedOptions,
+		maxVotes: maxVotesNum,
+		votes,
+		voterCount: 0,
+	};
+	res.json(viewFor(session, { isAdmin: true }));
 });
 
-// Submit vote
 app.post("/vote", (req, res) => {
-	const { key, userId, selectedOptions } = req.body;
+	const { key, userId, selectedOptions } = req.body || {};
 
 	if (!isValidSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
-	const session = sessions[key];
+	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
 
-	// Require an active poll before accepting any votes
-	if (!session.currentPoll)
-		return res.status(400).json({ error: "No active poll" });
+	const poll = session.currentPoll;
+	if (!poll) return res.status(400).json({ error: "No active poll" });
 
-	// Validate userId exists in this session (prevents voting as another user)
-	if (typeof userId !== "string" || !session.users[userId]) {
+	if (typeof userId !== "string" || !session.users[userId])
 		return res.status(403).json({ error: "Invalid user" });
-	}
 
-	// Prevent double voting
-	if (session.users[userId].voted) {
-		return res.status(400).json({ error: "Already voted" });
-	}
+	const user = session.users[userId];
+	if (user.voted) return res.status(400).json({ error: "Already voted" });
 
-	// Validate selectedOptions count against server-side maxVotes
 	if (
 		!Array.isArray(selectedOptions) ||
 		selectedOptions.length === 0 ||
-		selectedOptions.length > session.currentPoll.maxVotes
+		selectedOptions.length > poll.maxVotes
 	) {
 		return res.status(400).json({ error: "Invalid number of selections" });
 	}
 
-	// Validate every option is an actual poll option (no injected values)
-	const validOptions = new Set(session.currentPoll.options);
+	const validOptions = new Set(poll.options);
 	if (
 		selectedOptions.some(
 			(opt) => typeof opt !== "string" || !validOptions.has(opt),
@@ -201,46 +270,58 @@ app.post("/vote", (req, res) => {
 		return res.status(400).json({ error: "Invalid option selected" });
 	}
 
-	// Prevent duplicate selections within a single vote
-	if (new Set(selectedOptions).size !== selectedOptions.length) {
+	if (new Set(selectedOptions).size !== selectedOptions.length)
 		return res.status(400).json({ error: "Duplicate options in selection" });
-	}
 
-	selectedOptions.forEach((option) => {
-		session.currentPoll.votes[option] =
-			(session.currentPoll.votes[option] || 0) + 1;
+	// Only the tally and a voted flag are kept: choices are never linked to a user
+	selectedOptions.forEach((opt) => {
+		poll.votes[opt] += 1;
 	});
-	session.users[userId].voted = true;
-	session.users[userId].votes = selectedOptions;
-	res.json(sanitizeSession(session));
+	poll.voterCount += 1;
+	user.voted = true;
+	res.json(viewFor(session, { userId }));
 });
 
-// Close poll — admin only
 app.post("/close-poll", requireAdmin, (req, res) => {
-	if (!req.session.currentPoll) {
+	const session = req.votingSession;
+	if (!session.currentPoll)
 		return res.status(400).json({ error: "No active poll" });
-	}
-	req.session.pollHistory.push(req.session.currentPoll);
-	req.session.currentPoll = null;
-	res.json(sanitizeSession(req.session));
+	session.pollHistory.push(session.currentPoll);
+	session.currentPoll = null;
+	res.json(viewFor(session, { isAdmin: true }));
 });
 
-// End session — admin only; removes all session data from memory
 app.post("/end-session", requireAdmin, (req, res) => {
-	const { key } = req.body;
-	delete sessions[key];
+	sessions.delete(req.votingSession.key);
 	res.json({ success: true });
 });
 
-// Get session data — strip adminToken and individual vote choices
-app.get("/session/:key", (req, res) => {
-	const key = req.params.key;
-	if (!isValidSessionKey(key))
-		return res.status(400).json({ error: "Invalid session key" });
-	const session = sessions[key];
+app.get("/session/:key", failedLookupLimiter, (req, res) => {
+	const session = getSession(req.params.key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
-	res.json(sanitizeSession(session));
+	const isAdmin = safeEqual(req.get("X-Admin-Token"), session.adminToken);
+	res.json(viewFor(session, { isAdmin, userId: req.get("X-User-Id") }));
 });
+
+app.use((_req, res) => {
+	res.status(404).json({ error: "Not found" });
+});
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, _req, res, _next) => {
+	const status = err.status || err.statusCode || 500;
+	if (status >= 500) console.error(err);
+	res.status(status).json({
+		error: status >= 500 ? "Internal server error" : "Bad request",
+	});
+});
+
+setInterval(() => {
+	const cutoff = Date.now() - SESSION_IDLE_TTL_MS;
+	for (const [key, session] of sessions) {
+		if (session.lastActivity < cutoff) sessions.delete(key);
+	}
+}, SWEEP_INTERVAL_MS).unref();
 
 app.listen(PORT, () => {
 	console.log(`Server running on port ${PORT}`);

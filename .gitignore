@@ -1,5 +1,14 @@
+# dependencies
+node_modules/
+
+# env / OS
+.env
+.env.*
+.DS_Store
+
 # test folder
 /tests/
 
 # Claude notes
 CLAUDE.md
+ToDo.md
