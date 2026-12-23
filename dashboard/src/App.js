@@ -29,6 +29,29 @@ const api = async (path, { method = "GET", body, headers = {} } = {}) => {
   return data;
 };
 
+// Quote every cell; prefix formula characters so spreadsheet apps don't execute option text
+export const csvCell = (value) => {
+  let text = String(value ?? "");
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
+
+const downloadResultsCsv = (sessionKey, polls) => {
+  const rows = [["Poll", "Question", "Status", "Option", "Votes", "Voters"]];
+  polls.forEach((poll, i) => {
+    poll.options.forEach((opt) => {
+      rows.push([i + 1, poll.question, poll.status, opt, poll.votes?.[opt] || 0, poll.voterCount]);
+    });
+  });
+  const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `voting-results-${sessionKey}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
 /* ========= Tiny SVG icons (inline, no deps) ========= */
 const IconCheck = () => (
   <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
@@ -235,7 +258,12 @@ const App = () => {
   const closePoll = () => adminAction("/close-poll");
 
   const endSession = async () => {
-    if (!window.confirm("End this session? All users will be disconnected.")) return;
+    if (
+      !window.confirm(
+        "End this session? All users will be disconnected and results will be deleted. Download the results first if you need a record.",
+      )
+    )
+      return;
     try {
       await api("/end-session", {
         method: "POST",
@@ -522,7 +550,20 @@ const App = () => {
           {/* ========= Poll history ========= */}
           {pollHistory.length > 0 && (
             <div className="card-section">
-              <p className="section-title mb-4">Poll history</p>
+              <div className="flex items-center justify-between mb-4">
+                <p className="section-title">Poll history</p>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() =>
+                    downloadResultsCsv(currentSessionKey, [
+                      ...pollHistory.map((p) => ({ ...p, status: "closed" })),
+                      ...(currentPoll ? [{ ...currentPoll, voterCount: votedCount, status: "open" }] : []),
+                    ])
+                  }
+                >
+                  Download CSV
+                </button>
+              </div>
               <div className="history-list">
                 {pollHistory.map((poll) => (
                   <div className="history-item" key={poll.id}>
