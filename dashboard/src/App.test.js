@@ -73,6 +73,53 @@ test("shows session ended when the session no longer exists", async () => {
   expect(await screen.findByText(/session ended/i)).toBeInTheDocument();
 });
 
+test("admin can create a members-only session and sees the code panel", async () => {
+  const view = {
+    key: "ABCD2345", mode: "members", locked: false, userCount: 0, votedCount: 0,
+    currentPoll: null, pollHistory: [], codesTotal: 40, codesUsed: 0,
+  };
+  global.fetch.mockImplementation((url) =>
+    url.endsWith("/create-session") ? jsonResponse({ ...view, adminToken: "tok" }) : jsonResponse(view),
+  );
+
+  render(<App />);
+  const create = screen.getByRole("button", { name: /create a new session/i });
+  userEvent.click(screen.getByLabelText(/members only/i));
+  expect(create).toBeDisabled();
+  userEvent.type(screen.getByLabelText(/number of members/i), "40");
+  userEvent.click(create);
+
+  expect(await screen.findByText(/0 of 40 used/i)).toBeInTheDocument();
+  expect(screen.getByText(/0 of 40 members joined/i)).toBeInTheDocument();
+  const createCall = global.fetch.mock.calls.find(([url]) => url.endsWith("/create-session"));
+  expect(JSON.parse(createCall[1].body)).toEqual({ mode: "members", memberCount: 40 });
+});
+
+test("joining a members-only session asks for a member code", async () => {
+  const view = { key: "ABCD2345", mode: "members", locked: false, userCount: 1, votedCount: 0, currentPoll: null, hasVoted: false };
+  global.fetch.mockImplementation((url, opts) => {
+    if (url.endsWith("/join-session")) {
+      const { code } = JSON.parse(opts.body);
+      return code === "XYZ234"
+        ? jsonResponse({ session: view, userId: "u1" })
+        : jsonResponse({ error: "This session needs a member code", codeRequired: true }, 401);
+    }
+    return jsonResponse(view);
+  });
+
+  render(<App />);
+  userEvent.type(screen.getByLabelText(/session key/i), "ABCD2345");
+  userEvent.click(screen.getByRole("button", { name: /join session/i }));
+
+  const codeInput = await screen.findByLabelText(/member code/i);
+  expect(screen.getByRole("button", { name: /join session/i })).toBeDisabled();
+  userEvent.type(codeInput, "xyz-234");
+  expect(codeInput).toHaveValue("XYZ-234");
+  userEvent.click(screen.getByRole("button", { name: /join session/i }));
+
+  expect(await screen.findByText(/waiting for session to lock/i)).toBeInTheDocument();
+});
+
 test("csv cells are quoted and neutralise spreadsheet formulas", () => {
   expect(csvCell('Say "hi"')).toBe('"Say ""hi"""');
   expect(csvCell("=HYPERLINK(\"x\")")).toBe('"\'=HYPERLINK(""x"")"');

@@ -65,24 +65,38 @@ const generateAdminToken = () => crypto.randomBytes(32).toString("hex");
 // No 0/O or 1/I so keys can be read aloud and typed without confusion
 const KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const KEY_LENGTH = 8;
+const CODE_LENGTH = 6;
+
+const randomString = (length) =>
+	Array.from(
+		{ length },
+		() => KEY_ALPHABET[crypto.randomInt(KEY_ALPHABET.length)],
+	).join("");
 
 const generateSessionKey = () => {
 	let key;
 	do {
-		key = Array.from(
-			{ length: KEY_LENGTH },
-			() => KEY_ALPHABET[crypto.randomInt(KEY_ALPHABET.length)],
-		).join("");
+		key = randomString(KEY_LENGTH);
 	} while (sessions.has(key));
 	return key;
 };
 
-// Accepts "abcd-efgh", "ABCD EFGH" etc.; returns the canonical key or null
-const parseSessionKey = (key) => {
-	if (typeof key !== "string") return null;
-	const canonical = key.toUpperCase().replace(/[\s-]/g, "");
-	return /^[A-HJ-NP-Z2-9]{8}$/.test(canonical) ? canonical : null;
+const generateInviteCodes = (count) => {
+	const codes = new Map();
+	while (codes.size < count) codes.set(randomString(CODE_LENGTH), null);
+	return codes;
 };
+
+// Accepts "abcd-efgh", "ABCD EFGH" etc.; returns the canonical value or null
+const parseCode = (value, length) => {
+	if (typeof value !== "string") return null;
+	const canonical = value.toUpperCase().replace(/[\s-]/g, "");
+	return canonical.length === length && /^[A-HJ-NP-Z2-9]+$/.test(canonical)
+		? canonical
+		: null;
+};
+const parseSessionKey = (key) => parseCode(key, KEY_LENGTH);
+const parseInviteCode = (code) => parseCode(code, CODE_LENGTH);
 
 const safeEqual = (a, b) => {
 	if (typeof a !== "string" || typeof b !== "string") return false;
@@ -105,6 +119,7 @@ const viewFor = (session, { isAdmin = false, userId = null } = {}) => {
 	const poll = session.currentPoll;
 	const view = {
 		key: session.key,
+		mode: session.mode,
 		locked: session.locked,
 		userCount: Object.keys(session.users).length,
 		votedCount: poll ? poll.voterCount : 0,
@@ -120,6 +135,10 @@ const viewFor = (session, { isAdmin = false, userId = null } = {}) => {
 	if (isAdmin) {
 		if (poll) view.currentPoll.votes = poll.votes;
 		view.pollHistory = session.pollHistory;
+		if (session.inviteCodes) {
+			view.codesTotal = session.inviteCodes.size;
+			view.codesUsed = Object.keys(session.users).length;
+		}
 	}
 	if (userId && session.users[userId]) {
 		view.hasVoted = session.users[userId].voted;
@@ -139,16 +158,33 @@ const requireAdmin = (req, res, next) => {
 	next();
 };
 
-app.post("/create-session", createSessionLimiter, (_req, res) => {
+app.post("/create-session", createSessionLimiter, (req, res) => {
 	if (sessions.size >= MAX_SESSIONS)
 		return res
 			.status(503)
 			.json({ error: "Server is at capacity, try again later" });
 
+	const { mode = "open", memberCount } = req.body || {};
+	if (mode !== "open" && mode !== "members")
+		return res.status(400).json({ error: "Invalid session mode" });
+	if (
+		mode === "members" &&
+		(!Number.isInteger(memberCount) ||
+			memberCount < 1 ||
+			memberCount > MAX_USERS_PER_SESSION)
+	) {
+		return res.status(400).json({
+			error: `Member count must be between 1 and ${MAX_USERS_PER_SESSION}`,
+		});
+	}
+
 	const key = generateSessionKey();
 	const adminToken = generateAdminToken();
 	const session = {
 		key,
+		mode,
+		// Member code -> userId of whoever joined with it (null until used)
+		inviteCodes: mode === "members" ? generateInviteCodes(memberCount) : null,
 		locked: false,
 		users: Object.create(null),
 		currentPoll: null,
@@ -163,18 +199,49 @@ app.post("/create-session", createSessionLimiter, (_req, res) => {
 });
 
 app.post("/join-session", failedLookupLimiter, (req, res) => {
-	const { key } = req.body || {};
+	const { key, code } = req.body || {};
 	if (!parseSessionKey(key))
 		return res.status(400).json({ error: "Invalid session key" });
 	const session = getSession(key);
 	if (!session) return res.status(404).json({ error: "Session not found" });
+
+	let inviteCode = null;
+	if (session.inviteCodes) {
+		inviteCode = parseInviteCode(code);
+		if (!inviteCode || !session.inviteCodes.has(inviteCode)) {
+			return res.status(401).json({
+				error: code ? "Invalid member code" : "This session needs a member code",
+				codeRequired: true,
+			});
+		}
+		// Re-entering a used code rejoins as the same voter (e.g. after closing the tab),
+		// so one code can never become two votes
+		const existingUserId = session.inviteCodes.get(inviteCode);
+		if (existingUserId) {
+			return res.json({
+				session: viewFor(session, { userId: existingUserId }),
+				userId: existingUserId,
+			});
+		}
+	}
+
 	if (session.locked) return res.status(403).json({ error: "Session locked" });
 	if (Object.keys(session.users).length >= MAX_USERS_PER_SESSION)
 		return res.status(403).json({ error: "Session is full" });
 
 	const userId = generateUserId();
 	session.users[userId] = { voted: false };
+	if (inviteCode) session.inviteCodes.set(inviteCode, userId);
 	res.json({ session: viewFor(session, { userId }), userId });
+});
+
+app.post("/invite-codes", requireAdmin, (req, res) => {
+	const { inviteCodes } = req.votingSession;
+	if (!inviteCodes)
+		return res.status(400).json({ error: "This session doesn't use member codes" });
+	res.json({
+		codes: [...inviteCodes].map(([code, userId]) => ({ code, used: Boolean(userId) })),
+	});
 });
 
 app.post("/lock-session", requireAdmin, (req, res) => {

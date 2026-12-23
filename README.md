@@ -15,6 +15,7 @@ Originally built for a university club AGM.
 ## Features
 
 - Create a voting session and share an 8-character key (e.g. `K7QM-2XPA`) with participants
+- **Members only mode:** the admin enters how many members are present and gets one code per person to print or download. Each code lets one person in, so nobody can vote twice from a second device. If someone closes their tab, their code gets them back in as the same voter
 - Admin can lock a session to prevent new users from joining mid-vote
 - Create polls with multiple options and a configurable maximum number of votes per user
 - Voters join and cast ballots anonymously, with no account needed
@@ -106,7 +107,7 @@ GitHub Actions runs the backend and dashboard tests on every push and pull reque
 - **No persistence.** All session data lives in server memory. A backend restart wipes every active session and all poll history.
 - **No authentication.** The admin role is assigned to whoever creates the session. Anyone with the session key can join as a voter; there is no password or invite flow.
 - **Anonymity relies on the server operator.** The server stores only vote tallies and a per-user "voted" flag, never who chose what. Someone with access to the running server could still watch tallies change as individual votes arrive.
-- **One person can join more than once.** Anyone with the key can join from several tabs or devices before the session is locked. Compare the participant count to the room headcount before locking.
+- **Open sessions trust the room.** In an open session anyone with the key can join from several tabs or devices before it's locked. Use members only mode for votes that matter, and make sure codes are handed out one per person.
 - **No end-to-end encryption.** Traffic between the browser and the backend is over HTTPS on Render, but vote data is stored in plaintext in memory and is not encrypted at rest.
 - **Single-server, single-process.** There is no horizontal scaling, no database, and no message queue. Sessions are capped at 500 per server and 1,000 participants each.
 - **Polling-based updates.** The frontend refreshes state by hitting the backend every second. This is simple but inefficient. It doesn't scale to many simultaneous sessions and adds unnecessary load when nothing has changed (no WebSocket or SSE).

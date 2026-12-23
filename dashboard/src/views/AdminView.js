@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { IconLock, IconPlus, IconTrash, IconUsers } from "../components/Icons";
-import { downloadResultsCsv } from "../csv";
-import { formatKey } from "../sessionKey";
+import { downloadCodesCsv, downloadResultsCsv } from "../csv";
+import { formatCode, formatKey } from "../sessionKey";
 
 const EMPTY_SESSION = { userCount: 0, votedCount: 0, currentPoll: null, locked: false, pollHistory: [] };
 
-const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError }) => {
+const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError, onLoadCodes }) => {
+  const [printCodes, setPrintCodes] = useState(null);
   const [pollQuestion, setPollQuestion] = useState("");
   const [pollOptions, setPollOptions] = useState(["", ""]);
   const [maxVotes, setMaxVotes] = useState(1);
@@ -14,6 +15,27 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
   const s = session || EMPTY_SESSION;
   const { userCount, votedCount, currentPoll } = s;
   const pollHistory = s.pollHistory || [];
+  const membersOnly = s.mode === "members";
+
+  // Print once the code cards have rendered; print() blocks until the dialog closes
+  useEffect(() => {
+    if (!printCodes) return;
+    window.print();
+    setPrintCodes(null);
+  }, [printCodes]);
+
+  const downloadCodes = async () => {
+    const codes = await onLoadCodes();
+    if (codes) downloadCodesCsv(sessionKey, codes);
+  };
+
+  const printUnusedCodes = async () => {
+    const codes = await onLoadCodes();
+    if (!codes) return;
+    const unused = codes.filter((c) => !c.used);
+    if (!unused.length) return onError(new Error("Every member code has already been used"));
+    setPrintCodes(unused);
+  };
 
   const addPollOption = () => setPollOptions([...pollOptions, ""]);
   const removePollOption = (i) => {
@@ -55,7 +77,11 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
             <div>
               <div className="session-key-label">Share this key</div>
               <div className="session-key-value">{formatKey(sessionKey)}</div>
-              <div className="session-key-hint">Participants enter this to join</div>
+              <div className="session-key-hint">
+                {membersOnly
+                  ? "Participants enter this and their member code"
+                  : "Participants enter this to join"}
+              </div>
             </div>
           </div>
         </div>
@@ -64,7 +90,9 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
             <span className="stat-chip">
               <span className="stat-chip-dot" />
               <IconUsers />
-              {userCount} {userCount === 1 ? "participant" : "participants"}
+              {membersOnly
+                ? `${userCount} of ${s.codesTotal} members joined`
+                : `${userCount} ${userCount === 1 ? "participant" : "participants"}`}
             </span>
             {s.locked
               ? <span className="badge badge-amber"><span className="badge-dot" /><IconLock /> Locked</span>
@@ -83,6 +111,28 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
           </div>
         </div>
       </div>
+
+      {/* ========= Member codes ========= */}
+      {membersOnly && (
+        <div className="card-section">
+          <div className="flex items-center justify-between gap-3" style={{ flexWrap: "wrap" }}>
+            <div>
+              <p className="section-title">Member codes</p>
+              <p className="text-xs text-gray mt-1">
+                {s.codesUsed} of {s.codesTotal} used. Give one code to each member as they arrive.
+              </p>
+            </div>
+            <div className="action-row">
+              <button className="btn btn-ghost btn-sm" onClick={downloadCodes}>
+                Download codes
+              </button>
+              <button className="btn btn-ghost btn-sm" onClick={printUnusedCodes}>
+                Print unused codes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========= Active poll ========= */}
       <div className="card-section">
@@ -240,6 +290,20 @@ const AdminView = ({ sessionKey, session, busy, onAction, onEndSession, onError 
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* ========= Print-only code cards ========= */}
+      {printCodes && (
+        <div className="print-codes">
+          {printCodes.map(({ code }) => (
+            <div className="print-code-card" key={code}>
+              <div className="print-code-label">Session key</div>
+              <div className="print-code-value">{formatKey(sessionKey)}</div>
+              <div className="print-code-label">Your member code</div>
+              <div className="print-code-value">{formatCode(code)}</div>
+            </div>
+          ))}
         </div>
       )}
     </div>

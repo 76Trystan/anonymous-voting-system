@@ -146,6 +146,68 @@ test("malformed input returns JSON errors", async () => {
 	assert.equal((await request("/session/abc")).status, 404);
 });
 
+test("members-only sessions validate the member count", async () => {
+	for (const body of [
+		{ mode: "members" },
+		{ mode: "members", memberCount: 0 },
+		{ mode: "members", memberCount: 1001 },
+		{ mode: "members", memberCount: "5" },
+		{ mode: "secret" },
+	]) {
+		assert.equal((await request("/create-session", { body })).status, 400, JSON.stringify(body));
+	}
+});
+
+test("members-only sessions need a valid code, and each code is one voter", async () => {
+	const s = (await request("/create-session", { body: { mode: "members", memberCount: 3 } })).body;
+	assert.equal(s.mode, "members");
+	assert.equal(s.codesTotal, 3);
+	assert.equal(s.codesUsed, 0);
+
+	const noCode = await request("/join-session", { body: { key: s.key } });
+	assert.equal(noCode.status, 401);
+	assert.equal(noCode.body.codeRequired, true);
+	assert.equal((await request("/join-session", { body: { key: s.key, code: "ZZZZZZ" } })).status, 401);
+
+	const { codes } = (await admin("/invite-codes", s)).body;
+	assert.equal(codes.length, 3);
+	assert.equal(new Set(codes.map((c) => c.code)).size, 3);
+	codes.forEach((c) => assert.match(c.code, /^[A-HJ-NP-Z2-9]{6}$/));
+
+	const code = codes[0].code;
+	const first = await request("/join-session", { body: { key: s.key, code: `${code.slice(0, 3).toLowerCase()}-${code.slice(3)}` } });
+	assert.equal(first.status, 200);
+
+	await startPoll(s);
+	await request("/vote", { body: { key: s.key, userId: first.body.userId, selectedOptions: ["A"] } });
+
+	// Same code again (e.g. a second device) is the same voter, not a new vote
+	const again = await request("/join-session", { body: { key: s.key, code } });
+	assert.equal(again.body.userId, first.body.userId);
+	assert.equal(again.body.session.hasVoted, true);
+	assert.equal(again.body.session.userCount, 1);
+
+	// Rejoining with your code still works after lock; new codes don't
+	await admin("/lock-session", s);
+	assert.equal((await request("/join-session", { body: { key: s.key, code } })).status, 200);
+	assert.equal((await request("/join-session", { body: { key: s.key, code: codes[1].code } })).status, 403);
+
+	const status = (await admin("/invite-codes", s)).body.codes;
+	assert.deepEqual(status.map((c) => c.used), [true, false, false]);
+	const adm = (await request(`/session/${s.key}`, { headers: { "X-Admin-Token": s.adminToken } })).body;
+	assert.equal(adm.codesUsed, 1);
+	assert.equal((await request(`/session/${s.key}`)).body.codesTotal, undefined);
+});
+
+test("member codes are admin-only and only exist in members-only sessions", async () => {
+	const members = (await request("/create-session", { body: { mode: "members", memberCount: 2 } })).body;
+	assert.equal((await request("/invite-codes", { body: { key: members.key } })).status, 403);
+	const open = await createSession();
+	assert.equal(open.mode, "open");
+	assert.equal((await admin("/invite-codes", open)).status, 400);
+	assert.equal((await request("/join-session", { body: { key: open.key } })).status, 200);
+});
+
 // Runs last: it exhausts the failed-lookup limit for this IP
 test("failed key lookups are rate limited", async () => {
 	let status;

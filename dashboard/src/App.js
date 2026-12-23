@@ -97,9 +97,12 @@ const App = () => {
   };
 
   /* ========= Backend actions ========= */
-  const createSession = () =>
+  const createSession = (options) =>
     run(async () => {
-      const { adminToken: token, ...sessionView } = await api("/create-session", { method: "POST" });
+      const { adminToken: token, ...sessionView } = await api("/create-session", {
+        method: "POST",
+        body: options,
+      });
       setAdminToken(token);
       setCurrentSessionKey(sessionView.key);
       setSession(sessionView);
@@ -107,15 +110,38 @@ const App = () => {
       setView("admin");
     });
 
-  const joinSession = (key) =>
-    run(async () => {
-      const data = await api("/join-session", { method: "POST", body: { key } });
+  // Returns "code-required" the first time a members-only session is joined without a code
+  const joinSession = async (key, code) => {
+    setBusy(true);
+    try {
+      const data = await api("/join-session", { method: "POST", body: { key, code } });
       setUserId(data.userId);
       setCurrentSessionKey(key);
       setSession(data.session);
       setSessionEnded(false);
       setView("user");
-    });
+      return "joined";
+    } catch (err) {
+      if (err.data?.codeRequired && !code) return "code-required";
+      showError(err);
+      return "failed";
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadInviteCodes = async () => {
+    try {
+      const { codes } = await api("/invite-codes", {
+        method: "POST",
+        body: { key: currentSessionKey, adminToken },
+      });
+      return codes;
+    } catch (err) {
+      showError(err);
+      return null;
+    }
+  };
 
   const adminAction = (path, body = {}) =>
     run(async () => {
@@ -191,6 +217,7 @@ const App = () => {
           onAction={adminAction}
           onEndSession={endSession}
           onError={showError}
+          onLoadCodes={loadInviteCodes}
           session={session}
           sessionKey={currentSessionKey}
         />
