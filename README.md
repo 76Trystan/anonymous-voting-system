@@ -18,10 +18,13 @@ Originally built for a university club AGM.
 - Admin can lock a session to prevent new users from joining mid-vote
 - Create polls with multiple options and a configurable maximum number of votes per user
 - Voters join and cast ballots anonymously — no account required
-- Live vote counts visible to the admin as results come in
+- Live vote counts visible only to the admin as results come in (voters can't see tallies while voting)
+- Votes are never linked to a voter: the server only records that a user has voted, not what they chose
 - Close polls and move to the next one without ending the session
 - Full poll history retained for the duration of the session
 - Responsive, minimal UI with click-to-toggle multi-select voting
+- Refreshing the page keeps you in your session (admin or voter)
+- Rate limiting on session creation and failed key lookups; idle sessions expire after 12 hours
 
 ---
 
@@ -42,7 +45,7 @@ Originally built for a university club AGM.
 | Styling | Custom CSS, Inter (Google Fonts) |
 | Communication | REST API (polled every 1 s) |
 | Persistence | None — all data is held in memory |
-| Middleware | CORS |
+| Middleware | CORS, express-rate-limit |
 
 ---
 
@@ -58,7 +61,7 @@ Originally built for a university club AGM.
 ```bash
 cd backend
 npm install
-node server.js        # Starts on http://localhost:5000
+npm start             # Starts on http://localhost:5000
 ```
 
 ### Frontend
@@ -69,11 +72,19 @@ npm install
 npm start             # Dev server on http://localhost:3000
 ```
 
-By default the frontend points at the hosted Render backend. To run fully locally, update the constant in `dashboard/src/App.js`:
+By default the frontend points at the hosted Render backend. To run fully locally, start the dashboard with:
 
-```js
-const BACKEND_URL = "http://localhost:5000";
+```bash
+REACT_APP_BACKEND_URL=http://localhost:5000 npm start
 ```
+
+### Environment variables
+
+| Variable | Service | Default | Purpose |
+|----------|---------|---------|---------|
+| `PORT` | backend | `5000` | Port the API listens on |
+| `FRONTEND_ORIGINS` | backend | Render frontend + `http://localhost:3000` | Comma-separated list of origins allowed by CORS |
+| `REACT_APP_BACKEND_URL` | dashboard | Render backend | API base URL (read at build time) |
 
 ---
 
@@ -94,10 +105,10 @@ There is no CI/CD pipeline — deployments are triggered manually via the Render
 
 - **No persistence.** All session data lives in server memory. A backend restart wipes every active session and all poll history.
 - **No authentication.** The admin role is assigned to whoever creates the session. Anyone with the session key can join as a voter; there is no password or invite flow.
-- **Anonymity is shallow.** Votes are not linked to user identities in the UI, but the server assigns each user a `userId` and tracks which users have voted. A determined server operator could correlate vote timing with user IDs.
+- **Anonymity relies on the server operator.** The server stores only vote tallies and a per-user "voted" flag, never who chose what. Someone with access to the running server could still watch tallies change as individual votes arrive.
+- **One person can join more than once.** Anyone with the key can join from several tabs or devices before the session is locked. Compare the participant count to the room headcount before locking.
 - **No end-to-end encryption.** Traffic between the browser and the backend is over HTTPS on Render, but vote data is stored in plaintext in memory and is not encrypted at rest.
-- **Single-server, single-process.** There is no horizontal scaling, no database, and no message queue. High concurrency or large sessions may cause race conditions on the in-memory vote counters.
+- **Single-server, single-process.** There is no horizontal scaling, no database, and no message queue. Sessions are capped at 500 per server and 1,000 participants each.
 - **Polling-based updates.** The frontend refreshes state by hitting the backend every second. This is simple but inefficient — it does not scale to many simultaneous sessions and adds unnecessary load when nothing has changed (no WebSocket or SSE).
-- **Session keys are short.** 6-digit numeric keys mean only 1,000,000 possible values. Under load, key collisions become more likely, and brute-forcing an active session key is trivial.
-- **No rate limiting.** The API has no rate limiting or abuse protection, making it vulnerable to vote-spamming or denial-of-service from repeated requests.
+- **Session keys are short.** 6-digit numeric keys mean only 1,000,000 possible values. Failed lookups are rate limited per IP, which makes guessing slow but not impossible for a determined attacker.
 - **Free-tier hibernation.** The Render free tier spins down the backend after inactivity, causing a cold-start delay of up to a minute for the first visitor.
