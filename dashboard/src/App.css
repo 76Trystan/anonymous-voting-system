@@ -2,6 +2,7 @@
 :root {
   --indigo-50:  #eef2ff;
   --indigo-100: #e0e7ff;
+  --indigo-400: #818cf8;
   --indigo-500: #6366f1;
   --indigo-600: #4f46e5;
   --indigo-700: #4338ca;
@@ -348,6 +349,28 @@ label.field-label {
   text-decoration: none;
 }
 .btn:active { transform: scale(0.98); }
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* ========= Notices ========= */
+.notice {
+  position: fixed;
+  top: 4.5rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  max-width: calc(100% - 2rem);
+  padding: 0.65rem 1.1rem;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.notice-error   { background: var(--red-50);   color: var(--red-600);   border: 1px solid var(--red-500); }
+.notice-success { background: var(--green-50); color: var(--green-600); border: 1px solid var(--green-500); }
 
 .btn-primary {
   background: var(--indigo-600);
