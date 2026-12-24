@@ -113,3 +113,7 @@ GitHub Actions runs the backend and dashboard tests on every push and pull reque
 - **Polling-based updates.** The frontend refreshes state by hitting the backend every second. This is simple but inefficient. It doesn't scale to many simultaneous sessions and adds unnecessary load when nothing has changed (no WebSocket or SSE).
 - **Session keys are guessable in principle.** Keys are 8 characters from a 32-character alphabet (about 1.1 trillion combinations) and failed lookups are rate limited per IP, so guessing an active key is impractical, but anyone who is told the key can join.
 - **Free-tier hibernation.** The Render free tier spins down the backend after inactivity, causing a cold-start delay of up to a minute for the first visitor.
+
+## License
+
+Released under the [MIT License](LICENSE).
